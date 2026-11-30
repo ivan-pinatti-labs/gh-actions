@@ -5,7 +5,7 @@
 # one line. Splitting one across lines leaves the trailing targets invisible
 # to it, and the phonydeclared and minphony rules then report them as
 # undeclared. Tracked upstream as checkmake#280.
-.PHONY: all help test coverage print-shell-scripts workbench-help
+.PHONY: all help test coverage print-shell-scripts workbench-help cross-review
 
 # Bare `make` shows the target list rather than doing something surprising.
 # checkmake's minphony rule also wants `all` declared phony; see checkmake.ini.
@@ -18,6 +18,8 @@ help:
 		'' \
 		'Targets:' \
 		'  help                        Show this message.' \
+		'  cross-review                Blind review of this branch by the other vendor'"'"'s agent' \
+		'                              (REVIEWER=codex|claude; AGENTS.md, "Review before a pull request").' \
 		'  test                        The test suite, in the pinned Python image (podman).' \
 		'  coverage                    Python and shell coverage in containers, 100% or fail.' \
 		''
@@ -168,3 +170,11 @@ workbench-help:
 		'  Clone ivan-pinatti-labs/devcontainer-airlock there, or set WORKBENCH_HOME,' \
 		'  for make claude, make codex, make unlock and the rest (.devcontainer/README.md).'
 endif
+
+# The cross-review hook from pre-commit-checklists, which the manual stage
+# alone runs. It runs where the reviewer CLIs and their logins are, or in L2
+# through the airlock's review broker (`l2 --review -- make cross-review`).
+# --all-files keeps pre-commit from setting unstaged changes aside, so the
+# hook can refuse a dirty tree.
+cross-review:
+	pre-commit run cross-review --hook-stage manual --all-files
