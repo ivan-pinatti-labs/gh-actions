@@ -61,7 +61,7 @@ PODMAN ?= $(if $(CONTAINER_HOST),podman-remote,podman)
 # renovate: datasource=docker depName=docker.io/library/python
 PYTHON_IMAGE ?= docker.io/library/python:3.14-trixie@sha256:1cef1664561971647b94fedf437145415991d4feeda09c81df12acfad8829cde
 # renovate: datasource=docker depName=docker.io/kcov/kcov
-KCOV_IMAGE ?= docker.io/kcov/kcov:latest@sha256:6557f129de7e1f297c9af4a8651b439be0ca327b4b4efb8431ac00404a86ba87
+KCOV_IMAGE ?= docker.io/kcov/kcov:latest@sha256:3eb522881b4e02bda3509bc492ee50dfee37fc16f6b3ec027594b5370ab12f5e
 # The shell scripts kcov measures, found rather than listed, so a new one
 # cannot go unmeasured: every file git would commit that ends in .sh or .bash
 # or whose first line is a shebang running sh, bash or dash, minus tests/
