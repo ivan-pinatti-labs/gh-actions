@@ -136,18 +136,39 @@ def test_accepts_a_bump_to_a_build_no_older(tmp_path, monkeypatch, capsys, built
     assert code == 0, out
 
 
-@pytest.mark.parametrize("side", ["old", "new", "both"])
-def test_refuses_builds_dated_alike_by_history(
-    tmp_path, monkeypatch, capsys, built, side
-):
+def test_refuses_builds_dated_alike_by_history(tmp_path, monkeypatch, capsys, built):
     image = "docker.io/linuxserver/mylar3"
-    built[(image, OLD)] = pin_only.BuildDate(MAY, from_history=side != "new")
-    built[(image, NEW)] = pin_only.BuildDate(MAY, from_history=side != "old")
+    built[(image, OLD)] = pin_only.BuildDate(MAY, from_history=True)
+    built[(image, NEW)] = pin_only.BuildDate(MAY, from_history=True)
 
     code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
 
     assert code == 1
     assert f"{image}'s two builds are dated alike, 2026-05-01" in out
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (pin_only.BuildDate(MAY, from_history=True), pin_only.BuildDate(OCTOBER)),
+        (pin_only.BuildDate(MAY), pin_only.BuildDate(OCTOBER, from_history=True)),
+    ],
+    ids=["old dated by history", "new dated by history"],
+)
+def test_refuses_builds_dated_by_different_fields(
+    tmp_path, monkeypatch, capsys, built, old, new
+):
+    # The current build's history date may be its base's, so a July decoy
+    # with a real `created` would pass for newer than an October build whose
+    # history says May.
+    image = "docker.io/linuxserver/mylar3"
+    built[(image, OLD)] = old
+    built[(image, NEW)] = new
+
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
+
+    assert code == 1
+    assert f"one of {image}'s two builds is dated by `created`" in out
 
 
 def test_accepts_a_newer_build_dated_by_history(tmp_path, monkeypatch, capsys, built):
@@ -596,7 +617,7 @@ def _history(*dates: object) -> dict:
             ),
         ),
         (
-            {"created": "1970-01-01T01:00:00+01:00", **_history(FINISHED)},
+            {"created": "1970-01-01T00:00:00.000-00:00", **_history(FINISHED)},
             pin_only.BuildDate(
                 datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC), from_history=True
             ),
@@ -608,7 +629,7 @@ def _history(*dates: object) -> dict:
     ],
     ids=[
         "epoch, last entry read",
-        "epoch in another zone",
+        "epoch with a fraction and -00:00",
         "real date, history not read",
     ],
 )
@@ -651,8 +672,17 @@ def test_config_date_refuses_when_the_last_entry_has_no_real_date(config):
         {"created": "2026-10-23T09:30:34+0000", **_history(FINISHED)},
         {"created": "1970-02-31T00:00:00Z", **_history(FINISHED)},
         {"created": "1999-01-01T00:00:00Z", **_history(FINISHED)},
+        {"created": "1970-01-01T01:00:00+01:00", **_history(FINISHED)},
+        {"created": "1970-01-01T01:00:00+00:60", **_history(FINISHED)},
     ],
-    ids=["no created", "unreadable created", "no such day", "pre-2000, not the epoch"],
+    ids=[
+        "no created",
+        "unreadable created",
+        "no such day",
+        "pre-2000, not the epoch",
+        "the epoch, written in another zone",
+        "an offset out of range",
+    ],
 )
 def test_config_date_falls_back_only_from_the_epoch(config):
     # The refusal is `created`'s own, not the history's.

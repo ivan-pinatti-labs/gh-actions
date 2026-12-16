@@ -50,7 +50,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 RELEASE = r"v?[0-9][0-9A-Za-z.+_-]*"
@@ -1101,9 +1101,6 @@ def _build_date(value: object) -> datetime:
     return created
 
 
-EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-
-
 @dataclass(frozen=True)
 class BuildDate:
     """When an image was built, and whether its history said so."""
@@ -1113,15 +1110,16 @@ class BuildDate:
 
 
 def _is_epoch(value: object) -> bool:
-    """Whether a date reads as the Unix epoch itself, to the second."""
+    """Whether a date is written as the Unix epoch itself, in UTC.
+
+    Read from the text rather than parsed, since parsing normalizes an
+    offset out of range (`01:00:00+00:60`) to the same instant.
+    """
     match = CREATED.match(value) if isinstance(value, str) else None
-    if not match:
-        return False
-    zone = "+00:00" if match.group("zone") == "Z" else match.group("zone")
-    try:
-        return datetime.fromisoformat(match.group("second") + zone) == EPOCH
-    except ValueError:
-        return False
+    return bool(match) and (
+        match.group("second") == "1970-01-01T00:00:00"
+        and match.group("zone") in ("Z", "+00:00", "-00:00")
+    )
 
 
 def _config_date(config: dict) -> BuildDate:
@@ -1133,8 +1131,9 @@ def _config_date(config: dict) -> BuildDate:
     normally the step that finished this image, after the entries a base image
     brought, where a label or an annotation is inherited outright. History is
     optional, though, and a tool that changes a config without adding an entry
-    leaves the base's last, so `_image_age_problems` asks a date from history
-    to be strictly newer. Only the epoch falls back; any other `created` that
+    leaves the base's last, so `_image_age_problems` compares a date from
+    history only with another one, and asks it to be strictly newer. Only the
+    epoch falls back; any other `created` that
     is no real date is refused as before, and so is a last entry with none.
     """
     created = config.get("created")
@@ -1208,14 +1207,23 @@ def _image_age_problems(bumps: list[ImageBump]) -> list[str]:
                 f"with its registry ({error}), so the bump is not graded as a pin"
             )
             continue
-        if now.when < was.when:
+        if now.from_history != was.from_history:
+            # A history date may be a base image's, so it cannot be set
+            # against a real `created`: either way round, a downgrade could
+            # pass for an update.
+            problems.append(
+                f"{bump.path}: one of {bump.image}'s two builds is dated by "
+                "`created` and the other by its history (its `created` is the "
+                "epoch), so they cannot be compared"
+            )
+        elif now.when < was.when:
             problems.append(
                 f"{bump.path}: moves {bump.image} to a build from "
                 f"{now.when:%Y-%m-%d}, older than the current one from "
                 f"{was.when:%Y-%m-%d}. "
                 "A newer tag on an older image is a decoy, not an update"
             )
-        elif now.when == was.when and (now.from_history or was.from_history):
+        elif now.when == was.when and now.from_history:
             # Two builds dated alike by history may both be dated by their
             # base image's last step, so their order is unknown.
             problems.append(
