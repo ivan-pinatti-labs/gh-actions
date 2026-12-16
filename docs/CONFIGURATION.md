@@ -95,10 +95,12 @@ looked up in its registry, both sides, and the bump is refused when the new
 image's `created` date (linux/amd64, to the second) is before the old one's.
 Where `created` is the Unix epoch, the date of the config's last history entry
 stands in for it: some reproducible builds stamp `created` with the epoch and
-still date their history (Docker Hub's `ubuntu` does). The last entry is the
-step that finished the image, after every entry a base image brought, so its
-date is the image's own; a label or an annotation would not do, since either
-can be inherited from the base image.
+still date their history (Docker Hub's `ubuntu` does). The last entry is
+normally the step that finished the image, after the entries a base image
+brought, where a label or an annotation is inherited outright. History is
+optional, though: a tool that changes a config without adding an entry leaves
+the base image's last, and two such builds on one base date alike. So a date
+from history has to be strictly newer, and two builds dated alike are refused.
 The image is read from the line (`[registry/]name[:tag]@sha256:...`), or, for
 a bare `NAME=tag@sha256:...`, from a `# renovate: ... depName=<image>`
 annotation on the line directly above it.

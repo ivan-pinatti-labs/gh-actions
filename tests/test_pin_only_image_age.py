@@ -85,11 +85,13 @@ def built(monkeypatch):
     table: dict[tuple[str, str], object] = {}
     calls: list[tuple[str, str]] = []
 
-    def fake(image: str, digest: str) -> datetime:
+    def fake(image: str, digest: str) -> pin_only.BuildDate:
         calls.append((image, digest))
         answer = table[(image, digest)]
         if isinstance(answer, Exception):
             raise answer
+        if isinstance(answer, datetime):
+            return pin_only.BuildDate(answer)
         return answer
 
     monkeypatch.setattr(pin_only, "_image_created", fake)
@@ -128,6 +130,30 @@ def test_refuses_a_bump_to_an_older_build(tmp_path, monkeypatch, capsys, built):
 def test_accepts_a_bump_to_a_build_no_older(tmp_path, monkeypatch, capsys, built, new):
     built[("docker.io/linuxserver/mylar3", OLD)] = MAY
     built[("docker.io/linuxserver/mylar3", NEW)] = new
+
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
+
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("side", ["old", "new", "both"])
+def test_refuses_builds_dated_alike_by_history(
+    tmp_path, monkeypatch, capsys, built, side
+):
+    image = "docker.io/linuxserver/mylar3"
+    built[(image, OLD)] = pin_only.BuildDate(MAY, from_history=side != "new")
+    built[(image, NEW)] = pin_only.BuildDate(MAY, from_history=side != "old")
+
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
+
+    assert code == 1
+    assert f"{image}'s two builds are dated alike, 2026-05-01" in out
+
+
+def test_accepts_a_newer_build_dated_by_history(tmp_path, monkeypatch, capsys, built):
+    image = "docker.io/linuxserver/mylar3"
+    built[(image, OLD)] = pin_only.BuildDate(MAY, from_history=True)
+    built[(image, NEW)] = pin_only.BuildDate(OCTOBER, from_history=True)
 
     code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
 
@@ -543,7 +569,9 @@ def test_build_date(value, expected):
     assert pin_only._build_date(value) == expected
 
 
-@pytest.mark.parametrize("value", [None, 1, "yesterday", "1970-01-01T00:00:00Z"])
+@pytest.mark.parametrize(
+    "value", [None, 1, "yesterday", "1970-01-01T00:00:00Z", "2026-02-31T00:00:00Z"]
+)
 def test_build_date_refuses_what_is_not_a_real_date(value):
     with pytest.raises(ValueError, match="build date"):
         pin_only._build_date(value)
@@ -563,14 +591,26 @@ def _history(*dates: object) -> dict:
     [
         (
             {"created": EPOCH, **_history(BASE, FINISHED)},
-            datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC),
+            pin_only.BuildDate(
+                datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC), from_history=True
+            ),
+        ),
+        (
+            {"created": "1970-01-01T01:00:00+01:00", **_history(FINISHED)},
+            pin_only.BuildDate(
+                datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC), from_history=True
+            ),
         ),
         (
             {"created": "2026-10-23T09:30:34Z", **_history(BASE, FINISHED)},
-            datetime(2026, 10, 23, 9, 30, 34, tzinfo=UTC),
+            pin_only.BuildDate(datetime(2026, 10, 23, 9, 30, 34, tzinfo=UTC)),
         ),
     ],
-    ids=["epoch, last entry read", "real date, history not read"],
+    ids=[
+        "epoch, last entry read",
+        "epoch in another zone",
+        "real date, history not read",
+    ],
 )
 def test_config_date(config, expected):
     assert pin_only._config_date(config) == expected
@@ -606,11 +646,17 @@ def test_config_date_refuses_when_the_last_entry_has_no_real_date(config):
 
 @pytest.mark.parametrize(
     "config",
-    [{}, {"created": "2026-10-23T09:30:34+0000", **_history(FINISHED)}],
-    ids=["no created", "unreadable created"],
+    [
+        {},
+        {"created": "2026-10-23T09:30:34+0000", **_history(FINISHED)},
+        {"created": "1970-02-31T00:00:00Z", **_history(FINISHED)},
+        {"created": "1999-01-01T00:00:00Z", **_history(FINISHED)},
+    ],
+    ids=["no created", "unreadable created", "no such day", "pre-2000, not the epoch"],
 )
 def test_config_date_falls_back_only_from_the_epoch(config):
-    with pytest.raises(ValueError, match="no build date in the image"):
+    # The refusal is `created`'s own, not the history's.
+    with pytest.raises(ValueError, match=r"build date in the image \((?!created)"):
         pin_only._config_date(config)
 
 
@@ -649,7 +695,7 @@ def test_image_created_reads_the_amd64_image_of_an_index(monkeypatch):
 
     created = pin_only._image_created("docker.io/linuxserver/mylar3", OLD)
 
-    assert created == datetime(2026, 10, 23, 9, 30, 34, tzinfo=UTC)
+    assert created == pin_only.BuildDate(datetime(2026, 10, 23, 9, 30, 34, tzinfo=UTC))
     assert asked == [f"manifests/{OLD}", "manifests/amd", "blobs/cfg"]
 
 
@@ -662,7 +708,7 @@ def test_image_created_reads_a_single_image(monkeypatch):
         },
     )
 
-    assert pin_only._image_created("alpine", OLD).year == 2021
+    assert pin_only._image_created("alpine", OLD).when.year == 2021
 
 
 def test_image_created_dates_an_epoch_stamped_image_by_its_last_step(monkeypatch):
@@ -676,8 +722,10 @@ def test_image_created_dates_an_epoch_stamped_image_by_its_last_step(monkeypatch
         },
     )
 
-    assert pin_only._image_created("docker.io/library/ubuntu", OLD) == datetime(
-        2026, 11, 23, 15, 48, 40, tzinfo=UTC
+    assert pin_only._image_created("docker.io/library/ubuntu", OLD) == (
+        pin_only.BuildDate(
+            datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC), from_history=True
+        )
     )
 
 
