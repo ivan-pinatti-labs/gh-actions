@@ -591,7 +591,15 @@ def test_build_date(value, expected):
 
 
 @pytest.mark.parametrize(
-    "value", [None, 1, "yesterday", "1970-01-01T00:00:00Z", "2026-02-31T00:00:00Z"]
+    "value",
+    [
+        None,
+        1,
+        "yesterday",
+        "1970-01-01T00:00:00Z",
+        "2026-02-31T00:00:00Z",
+        "2026-10-01T00:00:00+00:60",
+    ],
 )
 def test_build_date_refuses_what_is_not_a_real_date(value):
     with pytest.raises(ValueError, match="build date"):
@@ -649,6 +657,7 @@ def test_config_date(config, expected):
         # step: the base's date is not taken for this image's.
         {"created": EPOCH, **_history(BASE, EPOCH)},
         {"created": EPOCH, **_history("yesterday")},
+        {"created": EPOCH, **_history("2026-10-01T00:00:00+00:60")},
     ],
     ids=[
         "no history",
@@ -658,6 +667,7 @@ def test_config_date(config, expected):
         "undated entry",
         "epoch last entry after a dated base",
         "unreadable last entry",
+        "last entry with an offset out of range",
     ],
 )
 def test_config_date_refuses_when_the_last_entry_has_no_real_date(config):
@@ -674,6 +684,7 @@ def test_config_date_refuses_when_the_last_entry_has_no_real_date(config):
         {"created": "1999-01-01T00:00:00Z", **_history(FINISHED)},
         {"created": "1970-01-01T01:00:00+01:00", **_history(FINISHED)},
         {"created": "1970-01-01T01:00:00+00:60", **_history(FINISHED)},
+        {"created": "1970-01-01T00:00:00.5Z", **_history(FINISHED)},
     ],
     ids=[
         "no created",
@@ -682,6 +693,7 @@ def test_config_date_refuses_when_the_last_entry_has_no_real_date(config):
         "pre-2000, not the epoch",
         "the epoch, written in another zone",
         "an offset out of range",
+        "half a second past the epoch",
     ],
 )
 def test_config_date_falls_back_only_from_the_epoch(config):

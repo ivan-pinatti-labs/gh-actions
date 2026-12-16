@@ -103,7 +103,8 @@ the base image's last, and two such builds on one base date alike. So a date
 from history is compared only with another date from history (a bump with one
 side dated each way is refused), it has to be strictly newer, and two builds
 dated alike are refused. Only `created` written as the epoch itself, in UTC,
-falls back.
+with no fraction but zeros, falls back, and an offset's minutes above 59 are
+no date at all.
 The image is read from the line (`[registry/]name[:tag]@sha256:...`), or, for
 a bare `NAME=tag@sha256:...`, from a `# renovate: ... depName=<image>`
 annotation on the line directly above it.

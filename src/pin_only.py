@@ -895,10 +895,11 @@ REGISTRY_TIMEOUT = 10
 IMAGE_AGE_BUDGET = 120
 # An image config's `created`, to the second. Fractions are dropped, since Go
 # writes nine digits and two builds in one second order as equal, which this
-# allows.
+# allows. An offset's minutes stop at 59, since parsing would carry `+00:60`
+# into the hour rather than refuse it.
 CREATED = re.compile(
-    r"^(?P<second>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?"
-    r"(?P<zone>Z|[+-]\d{2}:\d{2})$"
+    r"^(?P<second>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(?P<fraction>\d+))?"
+    r"(?P<zone>Z|[+-]\d{2}:[0-5]\d)$"
 )
 
 
@@ -1112,16 +1113,17 @@ class BuildDate:
 def _is_epoch(value: object) -> bool:
     """Whether a date is written as the Unix epoch itself, in UTC.
 
-    Read from the text rather than parsed, since parsing normalizes an
-    offset out of range (`01:00:00+00:60`) to the same instant.
+    Read from the text rather than parsed, since a parsed date has dropped
+    its fraction and moved its zone: only `1970-01-01T00:00:00`, with no
+    fraction but zeros, in `Z`, `+00:00` or `-00:00`, is the epoch.
     """
     match = CREATED.match(value) if isinstance(value, str) else None
     if match is None:
         return False
-    return match.group("second") == "1970-01-01T00:00:00" and match.group("zone") in (
-        "Z",
-        "+00:00",
-        "-00:00",
+    return (
+        match.group("second") == "1970-01-01T00:00:00"
+        and not (match.group("fraction") or "").strip("0")
+        and match.group("zone") in ("Z", "+00:00", "-00:00")
     )
 
 
