@@ -81,8 +81,9 @@ arg_sources:
 image_age: true
 
 # Images whose `created` may be the Unix epoch and whose config history this
-# repository trusts to date them instead. Names only, without a tag or
-# digest; `ubuntu` and `docker.io/library/ubuntu` are one image. Empty by
+# repository trusts to date them instead. Names only, in Docker's lowercase
+# grammar, without a tag or digest (a registry port is fine); `ubuntu` and
+# `docker.io/library/ubuntu` are one image. Anything else is refused. Empty by
 # default, and read from the file only. See "Image age" below.
 image_age_history:
   - docker.io/library/ubuntu
@@ -109,7 +110,8 @@ optional, though: a tool that adds a layer without adding an entry leaves the
 base image's last. So history is read only when every entry is a map (with a
 boolean `empty_layer`, if any), every layer (`rootfs.diff_ids`) has an entry
 of its own, entries marked `empty_layer` aside, and no dated entry is newer
-than the last; a history out of order is refused. A config
+than the last; a history out of order is refused, and so is an earlier entry
+whose date is neither real, the epoch nor absent. A config
 changed with no entry and no layer still carries its base's date, which then
 dates its content whatever age its config is, and two such builds on one base
 date alike. Nothing in the config tells such a build from one that finished

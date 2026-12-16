@@ -906,6 +906,15 @@ CREATED = re.compile(
     r"(?P<zone>Z|[+-]\d{2}:[0-5]\d)\Z",
     re.ASCII,
 )
+# An image name for `image_age_history`, without a tag or digest: an optional
+# registry (a port allowed), then path components in Docker's lowercase
+# grammar, `ubuntu`, `linuxserver/mylar3`, `localhost:5000/base`.
+_PATH_COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+IMAGE_NAME = re.compile(
+    rf"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?/)?"
+    rf"{_PATH_COMPONENT}(?:/{_PATH_COMPONENT})*\Z",
+    re.ASCII,
+)
 
 
 @dataclass(frozen=True)
@@ -1143,7 +1152,8 @@ def _config_date(config: dict) -> BuildDate:
     optional, though, so it is read only when every entry is a map, every
     layer has an entry of its own, and no dated entry is newer than the last:
     a tool that added a layer without an entry, leaving the base's last, is
-    refused, and so is a history out of order. A config changed with no entry
+    refused, and so is a history out of order or an earlier entry dated with
+    neither a real date, the epoch nor nothing. A config changed with no entry
     and no layer still carries its base's date, which then dates the content,
     whatever age its config is; so
     `_image_age_problems` uses a date from history only for an image listed
@@ -1189,11 +1199,17 @@ def _config_date(config: dict) -> BuildDate:
             f"last history entry's {stamped!r})"
         ) from None
     for entry in history[:-1]:
-        try:
-            earlier = _build_date(entry.get("created"))
-        except ValueError:
+        stamp = entry.get("created")
+        if stamp is None or _is_epoch(stamp):
             # An undated or epoch step says nothing about order.
             continue
+        try:
+            earlier = _build_date(stamp)
+        except ValueError:
+            raise ValueError(
+                f"no real build date in the image (created {created}, and an "
+                f"earlier history entry's {stamp!r})"
+            ) from None
         if earlier > last:
             raise ValueError(
                 f"no real build date in the image (created {created}, and its "
@@ -1383,10 +1399,7 @@ def load_config(
     if image_age_history is None:
         image_age_history = []
     if not isinstance(image_age_history, list) or not all(
-        isinstance(name, str)
-        and name
-        and not re.search(r"[:@]", name.rpartition("/")[2])
-        for name in image_age_history
+        isinstance(name, str) and IMAGE_NAME.match(name) for name in image_age_history
     ):
         sys.exit(
             "pin-only: image_age_history must list image names, without a tag "

@@ -230,6 +230,11 @@ def test_refuses_a_history_date_for_an_image_not_listed(
         "0",
         '""',
         "{}",
+        '["ubuntu:26.04/"]',
+        '[" "]',
+        '["library//ubuntu"]',
+        '["Ubuntu"]',
+        '["docker.io/library/ubuntu/"]',
     ],
     ids=[
         "not a list",
@@ -241,6 +246,11 @@ def test_refuses_a_history_date_for_an_image_not_listed(
         "zero",
         "empty string",
         "empty map",
+        "a tag before a slash",
+        "a space",
+        "an empty component",
+        "uppercase",
+        "a trailing slash",
     ],
 )
 def test_refuses_an_image_age_history_that_is_not_names(
@@ -864,6 +874,23 @@ def test_config_date_refuses_a_history_that_does_not_match_the_layers(config):
 def test_config_date_refuses_a_history_entry_it_cannot_read(entries):
     with pytest.raises(ValueError, match="not a map with a boolean empty_layer"):
         pin_only._config_date({"created": EPOCH, **_entries(*entries, layers=2)})
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    ["garbage", "1999-01-01T00:00:00Z", "1970-01-01T00:00:00.5Z", 7],
+    ids=["unreadable", "before 2000", "half a second past the epoch", "a number"],
+)
+def test_config_date_refuses_an_earlier_entry_with_no_real_date(earlier):
+    # Only an absent or epoch date says nothing about order; anything else
+    # that is no date leaves the order unchecked, so it is refused.
+    with pytest.raises(ValueError, match="an earlier history entry's"):
+        pin_only._config_date(
+            {
+                "created": EPOCH,
+                **_entries({"created": earlier}, {"created": FINISHED}, layers=2),
+            }
+        )
 
 
 def test_config_date_refuses_a_history_out_of_order():
