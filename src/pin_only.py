@@ -1116,9 +1116,12 @@ def _is_epoch(value: object) -> bool:
     offset out of range (`01:00:00+00:60`) to the same instant.
     """
     match = CREATED.match(value) if isinstance(value, str) else None
-    return bool(match) and (
-        match.group("second") == "1970-01-01T00:00:00"
-        and match.group("zone") in ("Z", "+00:00", "-00:00")
+    if match is None:
+        return False
+    return match.group("second") == "1970-01-01T00:00:00" and match.group("zone") in (
+        "Z",
+        "+00:00",
+        "-00:00",
     )
 
 
