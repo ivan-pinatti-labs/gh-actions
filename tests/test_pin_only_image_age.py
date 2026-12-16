@@ -550,30 +550,27 @@ def test_build_date_refuses_what_is_not_a_real_date(value):
 
 
 EPOCH = "1970-01-01T00:00:00Z"
-LABELLED = "2026-11-23T15:48:40.751463+00:00"
+BASE = "2026-10-25T10:26:07.097258483Z"
+FINISHED = "2026-11-23T15:48:40.777644806Z"
 
 
-def _labels(value: object) -> dict:
-    return {"config": {"Labels": {pin_only.OCI_CREATED: value}}}
+def _history(*dates: object) -> dict:
+    return {"history": [{"created": date} for date in dates]}
 
 
 @pytest.mark.parametrize(
     ("config", "expected"),
     [
         (
-            {"created": EPOCH, **_labels(LABELLED)},
+            {"created": EPOCH, **_history(BASE, FINISHED)},
             datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC),
         ),
         (
-            {"created": "2026-10-23T09:30:34Z", **_labels(LABELLED)},
+            {"created": "2026-10-23T09:30:34Z", **_history(BASE, FINISHED)},
             datetime(2026, 10, 23, 9, 30, 34, tzinfo=UTC),
         ),
-        (
-            {**_labels(LABELLED)},
-            datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC),
-        ),
     ],
-    ids=["epoch, label read", "real date, label ignored", "no created, label read"],
+    ids=["epoch, last entry read", "real date, history not read"],
 )
 def test_config_date(config, expected):
     assert pin_only._config_date(config) == expected
@@ -583,23 +580,37 @@ def test_config_date(config, expected):
     "config",
     [
         {"created": EPOCH},
-        {"created": EPOCH, "config": None},
-        {"created": EPOCH, "config": {"Labels": None}},
-        {"created": EPOCH, "config": {"Labels": {"other": LABELLED}}},
-        {"created": EPOCH, **_labels(EPOCH)},
-        {"created": EPOCH, **_labels("yesterday")},
+        {"created": EPOCH, "history": None},
+        {"created": EPOCH, "history": []},
+        {"created": EPOCH, "history": ["not an entry"]},
+        {"created": EPOCH, "history": [{}]},
+        # A base image's real date, followed by the derived image's own epoch
+        # step: the base's date is not taken for this image's.
+        {"created": EPOCH, **_history(BASE, EPOCH)},
+        {"created": EPOCH, **_history("yesterday")},
     ],
     ids=[
-        "no config",
-        "null config",
-        "null labels",
-        "no label",
-        "epoch label",
-        "bad label",
+        "no history",
+        "null history",
+        "empty history",
+        "not an entry",
+        "undated entry",
+        "epoch last entry after a dated base",
+        "unreadable last entry",
     ],
 )
-def test_config_date_refuses_when_neither_is_a_real_date(config):
-    with pytest.raises(ValueError, match="build date"):
+def test_config_date_refuses_when_the_last_entry_has_no_real_date(config):
+    with pytest.raises(ValueError, match="last history entry's"):
+        pin_only._config_date(config)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [{}, {"created": "2026-10-23T09:30:34+0000", **_history(FINISHED)}],
+    ids=["no created", "unreadable created"],
+)
+def test_config_date_falls_back_only_from_the_epoch(config):
+    with pytest.raises(ValueError, match="no build date in the image"):
         pin_only._config_date(config)
 
 
@@ -654,14 +665,14 @@ def test_image_created_reads_a_single_image(monkeypatch):
     assert pin_only._image_created("alpine", OLD).year == 2021
 
 
-def test_image_created_reads_the_label_of_an_epoch_stamped_image(monkeypatch):
+def test_image_created_dates_an_epoch_stamped_image_by_its_last_step(monkeypatch):
     # The shape of Docker Hub's ubuntu:26.04: `created` is the epoch, the
-    # label holds the build date.
+    # history is dated.
     _registry(
         monkeypatch,
         {
             f"manifests/{OLD}": {"config": {"digest": "cfg"}},
-            "blobs/cfg": {"created": EPOCH, **_labels(LABELLED)},
+            "blobs/cfg": {"created": EPOCH, **_history(BASE, FINISHED)},
         },
     )
 

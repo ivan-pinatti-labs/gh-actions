@@ -93,16 +93,18 @@ offered `docker.io/linuxserver/qbittorrent` `5.2.2 -> 20.04.1`, a build from
 With the check on, every image pin a pin-only diff moves to another digest is
 looked up in its registry, both sides, and the bump is refused when the new
 image's `created` date (linux/amd64, to the second) is before the old one's.
-Where `created` is no real date, the image's `org.opencontainers.image.created`
-label stands in for it: some reproducible builds stamp `created` with the Unix
-epoch and keep the build date there (Docker Hub's `ubuntu` does), and the
-image's author writes both.
+Where `created` is the Unix epoch, the date of the config's last history entry
+stands in for it: some reproducible builds stamp `created` with the epoch and
+still date their history (Docker Hub's `ubuntu` does). The last entry is the
+step that finished the image, after every entry a base image brought, so its
+date is the image's own; a label or an annotation would not do, since either
+can be inherited from the base image.
 The image is read from the line (`[registry/]name[:tag]@sha256:...`), or, for
 a bare `NAME=tag@sha256:...`, from a `# renovate: ... depName=<image>`
 annotation on the line directly above it.
 
 It fails closed: a registry that cannot be reached, an image with no build date
-(an epoch `created` and no real date in the label), or a pin whose image cannot be told
+(an epoch `created` and an undated last history entry), or a pin whose image cannot be told
 is refused, which only means the pull request waits for a person. It runs last,
 and only on a diff that is otherwise pin-only, so a refused diff spends no
 registry requests. Registries are asked anonymously, through the bearer

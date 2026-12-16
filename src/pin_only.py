@@ -900,8 +900,6 @@ CREATED = re.compile(
     r"^(?P<second>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?"
     r"(?P<zone>Z|[+-]\d{2}:\d{2})$"
 )
-# The OCI annotation key, as a config label, read when `created` is the epoch.
-OCI_CREATED = "org.opencontainers.image.created"
 
 
 @dataclass(frozen=True)
@@ -1086,7 +1084,7 @@ def _registry_get(host: str, repository: str, path: str, accept: str) -> bytes:
 
 
 def _build_date(value: object) -> datetime:
-    """An image config's `created`, refused when it is not a real date.
+    """A build date from an image config, refused when it is not a real date.
 
     Reproducible builds stamp the Unix epoch, which says nothing about age.
     """
@@ -1100,21 +1098,39 @@ def _build_date(value: object) -> datetime:
     return created
 
 
-def _config_date(config: dict) -> datetime:
-    """An image config's build date: `created`, or the OCI label when it is not.
+def _is_epoch(value: object) -> bool:
+    """Whether a date reads, and is one `_build_date` refuses as no real date."""
+    match = CREATED.match(value) if isinstance(value, str) else None
+    return bool(match) and int(match.group("second")[:4]) < 2000
 
-    Some reproducible builds stamp `created` with the Unix epoch and keep the
-    real date in the `org.opencontainers.image.created` label (Docker Hub's
-    `ubuntu` does). The image's author writes both, so the label is no less
-    trusted. Read only when `created` is no real date.
+
+def _config_date(config: dict) -> datetime:
+    """An image config's build date.
+
+    `created`, or, when that is the epoch, the date of the config's last
+    history entry. Some reproducible builds stamp `created` with the epoch and
+    still date their history (Docker Hub's `ubuntu` does). The last entry is
+    the step that finished this image: a base image's entries come before it,
+    so its date is never inherited, where a label or an annotation can be.
+    Only the epoch falls back; a `created` that does not read is refused as
+    before, and so is a last entry with no real date.
     """
+    created = config.get("created")
     try:
-        return _build_date(config.get("created"))
+        return _build_date(created)
     except ValueError:
-        labels = (config.get("config") or {}).get("Labels") or {}
-        if OCI_CREATED not in labels:
+        if not _is_epoch(created):
             raise
-        return _build_date(labels[OCI_CREATED])
+    history = config.get("history")
+    last = history[-1] if isinstance(history, list) and history else None
+    stamped = last.get("created") if isinstance(last, dict) else None
+    try:
+        return _build_date(stamped)
+    except ValueError:
+        raise ValueError(
+            f"no real build date in the image (created {created}, and its "
+            f"last history entry's {stamped!r})"
+        ) from None
 
 
 def _image_created(image: str, digest: str) -> datetime:
