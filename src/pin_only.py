@@ -900,6 +900,8 @@ CREATED = re.compile(
     r"^(?P<second>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?"
     r"(?P<zone>Z|[+-]\d{2}:\d{2})$"
 )
+# The OCI annotation key, as a config label, read when `created` is the epoch.
+OCI_CREATED = "org.opencontainers.image.created"
 
 
 @dataclass(frozen=True)
@@ -1098,6 +1100,23 @@ def _build_date(value: object) -> datetime:
     return created
 
 
+def _config_date(config: dict) -> datetime:
+    """An image config's build date: `created`, or the OCI label when it is not.
+
+    Some reproducible builds stamp `created` with the Unix epoch and keep the
+    real date in the `org.opencontainers.image.created` label (Docker Hub's
+    `ubuntu` does). The image's author writes both, so the label is no less
+    trusted. Read only when `created` is no real date.
+    """
+    try:
+        return _build_date(config.get("created"))
+    except ValueError:
+        labels = (config.get("config") or {}).get("Labels") or {}
+        if OCI_CREATED not in labels:
+            raise
+        return _build_date(labels[OCI_CREATED])
+
+
 def _image_created(image: str, digest: str) -> datetime:
     """When the linux/amd64 image behind one digest was built."""
     host, repository = _registry_and_repository(image)
@@ -1125,7 +1144,7 @@ def _image_created(image: str, digest: str) -> datetime:
                 host, repository, f"blobs/{manifest['config']['digest']}", "*/*"
             )
         )
-        return _build_date(config.get("created"))
+        return _config_date(config)
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"unexpected answer from the registry: {error!r}") from error
 

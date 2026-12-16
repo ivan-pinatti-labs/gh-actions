@@ -549,6 +549,60 @@ def test_build_date_refuses_what_is_not_a_real_date(value):
         pin_only._build_date(value)
 
 
+EPOCH = "1970-01-01T00:00:00Z"
+LABELLED = "2026-11-23T15:48:40.751463+00:00"
+
+
+def _labels(value: object) -> dict:
+    return {"config": {"Labels": {pin_only.OCI_CREATED: value}}}
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        (
+            {"created": EPOCH, **_labels(LABELLED)},
+            datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC),
+        ),
+        (
+            {"created": "2026-10-23T09:30:34Z", **_labels(LABELLED)},
+            datetime(2026, 10, 23, 9, 30, 34, tzinfo=UTC),
+        ),
+        (
+            {**_labels(LABELLED)},
+            datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC),
+        ),
+    ],
+    ids=["epoch, label read", "real date, label ignored", "no created, label read"],
+)
+def test_config_date(config, expected):
+    assert pin_only._config_date(config) == expected
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"created": EPOCH},
+        {"created": EPOCH, "config": None},
+        {"created": EPOCH, "config": {"Labels": None}},
+        {"created": EPOCH, "config": {"Labels": {"other": LABELLED}}},
+        {"created": EPOCH, **_labels(EPOCH)},
+        {"created": EPOCH, **_labels("yesterday")},
+    ],
+    ids=[
+        "no config",
+        "null config",
+        "null labels",
+        "no label",
+        "epoch label",
+        "bad label",
+    ],
+)
+def test_config_date_refuses_when_neither_is_a_real_date(config):
+    with pytest.raises(ValueError, match="build date"):
+        pin_only._config_date(config)
+
+
 def _registry(monkeypatch, objects: dict[str, object]) -> list[str]:
     asked = []
 
@@ -598,6 +652,22 @@ def test_image_created_reads_a_single_image(monkeypatch):
     )
 
     assert pin_only._image_created("alpine", OLD).year == 2021
+
+
+def test_image_created_reads_the_label_of_an_epoch_stamped_image(monkeypatch):
+    # The shape of Docker Hub's ubuntu:26.04: `created` is the epoch, the
+    # label holds the build date.
+    _registry(
+        monkeypatch,
+        {
+            f"manifests/{OLD}": {"config": {"digest": "cfg"}},
+            "blobs/cfg": {"created": EPOCH, **_labels(LABELLED)},
+        },
+    )
+
+    assert pin_only._image_created("docker.io/library/ubuntu", OLD) == datetime(
+        2026, 11, 23, 15, 48, 40, tzinfo=UTC
+    )
 
 
 @pytest.mark.parametrize(
