@@ -106,9 +106,10 @@ still date their history (Docker Hub's `ubuntu` does). The last entry is
 normally the step that finished the image, after the entries a base image
 brought, where a label or an annotation is inherited outright. History is
 optional, though: a tool that adds a layer without adding an entry leaves the
-base image's last. So history is read only when every layer
-(`rootfs.diff_ids`) has an entry of its own, entries marked `empty_layer`
-aside: then the last entry is at least as new as the newest layer. A config
+base image's last. So history is read only when every entry is a map (with a
+boolean `empty_layer`, if any), every layer (`rootfs.diff_ids`) has an entry
+of its own, entries marked `empty_layer` aside, and no dated entry is newer
+than the last; a history out of order is refused. A config
 changed with no entry and no layer still carries its base's date, which then
 dates its content whatever age its config is, and two such builds on one base
 date alike. Nothing in the config tells such a build from one that finished

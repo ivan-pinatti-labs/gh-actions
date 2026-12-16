@@ -226,8 +226,22 @@ def test_refuses_a_history_date_for_an_image_not_listed(
         '[""]',
         "[docker.io/library/ubuntu:26.04]",
         "[ubuntu@sha256:abc]",
+        "false",
+        "0",
+        '""',
+        "{}",
     ],
-    ids=["not a list", "not a name", "empty name", "a tag", "a digest"],
+    ids=[
+        "not a list",
+        "not a name",
+        "empty name",
+        "a tag",
+        "a digest",
+        "false",
+        "zero",
+        "empty string",
+        "empty map",
+    ],
 )
 def test_refuses_an_image_age_history_that_is_not_names(
     tmp_path, monkeypatch, capsys, history
@@ -724,6 +738,22 @@ def _entries(*entries: object, layers: int) -> dict:
             ),
         ),
         (
+            # An earlier step stamped with the epoch, or undated, says
+            # nothing about order; `empty_layer: false` is a layer.
+            {
+                "created": EPOCH,
+                **_entries(
+                    {"created": EPOCH},
+                    {"empty_layer": False},
+                    {"created": FINISHED},
+                    layers=3,
+                ),
+            },
+            pin_only.BuildDate(
+                datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC), from_history=True
+            ),
+        ),
+        (
             {"created": "1970-01-01T00:00:00.000-00:00", **_history(FINISHED)},
             pin_only.BuildDate(
                 datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC), from_history=True
@@ -737,6 +767,7 @@ def _entries(*entries: object, layers: int) -> dict:
     ids=[
         "epoch, last entry read",
         "epoch, steps adding no layer",
+        "epoch, earlier steps undated",
         "epoch with a fraction and -00:00",
         "real date, history not read",
     ],
@@ -749,7 +780,6 @@ def test_config_date(config, expected):
     "config",
     [
         {"created": EPOCH, **_entries(layers=0)},
-        {"created": EPOCH, **_entries("not an entry", layers=1)},
         {"created": EPOCH, **_entries({}, layers=1)},
         # A base image's real date, followed by the derived image's own epoch
         # step: the base's date is not taken for this image's.
@@ -760,7 +790,6 @@ def test_config_date(config, expected):
     ],
     ids=[
         "empty history",
-        "not an entry",
         "undated entry",
         "epoch last entry after a dated base",
         "unreadable last entry",
@@ -806,25 +835,40 @@ def test_config_date_refuses_with_no_history_and_layers(config):
         # and says nothing about when this one was built.
         {"created": EPOCH, **_history(BASE, FINISHED, layers=3)},
         {"created": EPOCH, **_history(BASE, FINISHED, layers=1)},
-        # Only `true` marks a step that added no layer.
-        {
-            "created": EPOCH,
-            **_entries(
-                {"created": BASE},
-                {"created": FINISHED, "empty_layer": "true"},
-                layers=1,
-            ),
-        },
     ],
-    ids=[
-        "a layer with no entry",
-        "an entry with no layer",
-        "empty_layer not a boolean",
-    ],
+    ids=["a layer with no entry", "an entry with no layer"],
 )
 def test_config_date_refuses_a_history_that_does_not_match_the_layers(config):
     with pytest.raises(ValueError, match=r"accounts for \d+ of its \d+ layers"):
         pin_only._config_date(config)
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        # Counted as layers, these would match two diff_ids.
+        ("not an entry", {"created": FINISHED}),
+        ({"created": FINISHED}, "not an entry"),
+        ({"created": BASE}, {"created": FINISHED, "empty_layer": "true"}),
+        ({"created": BASE}, {"created": FINISHED, "empty_layer": 1}),
+        ({"created": BASE, "empty_layer": None}, {"created": FINISHED}),
+    ],
+    ids=[
+        "not an entry, then a dated one",
+        "a dated entry, then not an entry",
+        "empty_layer a string",
+        "empty_layer a number",
+        "empty_layer null",
+    ],
+)
+def test_config_date_refuses_a_history_entry_it_cannot_read(entries):
+    with pytest.raises(ValueError, match="not a map with a boolean empty_layer"):
+        pin_only._config_date({"created": EPOCH, **_entries(*entries, layers=2)})
+
+
+def test_config_date_refuses_a_history_out_of_order():
+    with pytest.raises(ValueError, match="out of order: an entry from 2026-11-23"):
+        pin_only._config_date({"created": EPOCH, **_history(FINISHED, BASE)})
 
 
 @pytest.mark.parametrize(

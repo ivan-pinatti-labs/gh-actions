@@ -1140,11 +1140,12 @@ def _config_date(config: dict) -> BuildDate:
     still date their history (Docker Hub's `ubuntu` does). The last entry is
     normally the step that finished this image, after the entries a base image
     brought, where a label or an annotation is inherited outright. History is
-    optional, though, so it is read only when every layer has an entry of its
-    own: then the last entry is at least as new as the newest layer, and a
-    tool that added a layer without an entry, leaving the base's last, is
-    refused. A config changed with no entry and no layer still carries its
-    base's date, which then dates the content, whatever age its config is; so
+    optional, though, so it is read only when every entry is a map, every
+    layer has an entry of its own, and no dated entry is newer than the last:
+    a tool that added a layer without an entry, leaving the base's last, is
+    refused, and so is a history out of order. A config changed with no entry
+    and no layer still carries its base's date, which then dates the content,
+    whatever age its config is; so
     `_image_age_problems` uses a date from history only for an image listed
     under `image_age_history`, compares it only with another one, and asks it
     to be strictly newer. Only the epoch falls back; any other `created` that
@@ -1164,26 +1165,42 @@ def _config_date(config: dict) -> BuildDate:
             f"no real build date in the image (created {created}, and no "
             "history and layers to date it by)"
         )
-    entered = sum(
-        1
+    if not all(
+        isinstance(entry, dict) and isinstance(entry.get("empty_layer", False), bool)
         for entry in history
-        if not (isinstance(entry, dict) and entry.get("empty_layer") is True)
-    )
+    ):
+        raise ValueError(
+            f"no real build date in the image (created {created}, and a "
+            "history entry that is not a map with a boolean empty_layer)"
+        )
+    entered = sum(1 for entry in history if not entry.get("empty_layer", False))
     if entered != len(layers):
         raise ValueError(
             f"no real build date in the image (created {created}, and its "
             f"history accounts for {entered} of its {len(layers)} layers, so "
             "its last entry may be a base image's)"
         )
-    last = history[-1] if history else None
-    stamped = last.get("created") if isinstance(last, dict) else None
+    stamped = history[-1].get("created") if history else None
     try:
-        return BuildDate(_build_date(stamped), from_history=True)
+        last = _build_date(stamped)
     except ValueError:
         raise ValueError(
             f"no real build date in the image (created {created}, and its "
             f"last history entry's {stamped!r})"
         ) from None
+    for entry in history[:-1]:
+        try:
+            earlier = _build_date(entry.get("created"))
+        except ValueError:
+            # An undated or epoch step says nothing about order.
+            continue
+        if earlier > last:
+            raise ValueError(
+                f"no real build date in the image (created {created}, and its "
+                f"history is out of order: an entry from {earlier:%Y-%m-%d} "
+                f"comes before its last, from {last:%Y-%m-%d})"
+            )
+    return BuildDate(last, from_history=True)
 
 
 def _image_created(image: str, digest: str) -> BuildDate:
@@ -1362,7 +1379,9 @@ def load_config(
     if not isinstance(image_age, bool):
         sys.exit(f"pin-only: image_age must be true or false, got: {image_age!r}")
 
-    image_age_history = data.get("image_age_history", []) or []
+    image_age_history = data.get("image_age_history")
+    if image_age_history is None:
+        image_age_history = []
     if not isinstance(image_age_history, list) or not all(
         isinstance(name, str)
         and name
