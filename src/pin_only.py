@@ -505,6 +505,9 @@ class Config:
     # Ask each changed image pin's registry whether the bump moves to an
     # older build; see `_image_age_problems`.
     image_age: bool = False
+    # Images whose `created` may be the epoch and whose history this
+    # repository trusts to date them instead; see `_config_date`.
+    image_age_history: tuple[str, ...] = ()
 
     def rule_for(self, path: str) -> PathRule | None:
         for rule in self.rules:
@@ -1141,10 +1144,11 @@ def _config_date(config: dict) -> BuildDate:
     own: then the last entry is at least as new as the newest layer, and a
     tool that added a layer without an entry, leaving the base's last, is
     refused. A config changed with no entry and no layer still carries its
-    base's date, which then dates the content. `_image_age_problems` compares
-    a date from history only with another one, and asks it to be strictly
-    newer. Only the epoch falls back; any other `created` that is no real date
-    is refused as before, and so is a last entry with none.
+    base's date, which then dates the content, whatever age its config is; so
+    `_image_age_problems` uses a date from history only for an image listed
+    under `image_age_history`, compares it only with another one, and asks it
+    to be strictly newer. Only the epoch falls back; any other `created` that
+    is no real date is refused as before, and so is a last entry with none.
     """
     created = config.get("created")
     try:
@@ -1214,8 +1218,17 @@ def _image_created(image: str, digest: str) -> BuildDate:
         raise ValueError(f"unexpected answer from the registry: {error!r}") from error
 
 
-def _image_age_problems(bumps: list[ImageBump]) -> list[str]:
-    """Refuse a bump whose new image was built before the one it replaces."""
+def _image_age_problems(
+    bumps: list[ImageBump], history_trusted: tuple[str, ...] = ()
+) -> list[str]:
+    """Refuse a bump whose new image was built before the one it replaces.
+
+    A build dated by its history is compared only for an image listed in
+    `history_trusted` (`image_age_history`): a build that changed its config
+    alone, adding no layer and no entry, carries its base image's date, and
+    only a person can vouch that an image's publisher does not.
+    """
+    trusted = {_registry_and_repository(name) for name in history_trusted}
     problems: list[str] = []
     deadline = time.monotonic() + IMAGE_AGE_BUDGET
     for index, bump in enumerate(bumps):
@@ -1235,7 +1248,15 @@ def _image_age_problems(bumps: list[ImageBump]) -> list[str]:
                 f"with its registry ({error}), so the bump is not graded as a pin"
             )
             continue
-        if now.from_history != was.from_history:
+        if (now.from_history or was.from_history) and (
+            _registry_and_repository(bump.image) not in trusted
+        ):
+            problems.append(
+                f"{bump.path}: {bump.image}'s `created` is the epoch, so only "
+                "its history could date it, and image_age_history does not "
+                "list it"
+            )
+        elif now.from_history != was.from_history:
             # A history date may be a base image's, so it cannot be set
             # against a real `created`: either way round, a downgrade could
             # pass for an update.
@@ -1341,6 +1362,18 @@ def load_config(
     if not isinstance(image_age, bool):
         sys.exit(f"pin-only: image_age must be true or false, got: {image_age!r}")
 
+    image_age_history = data.get("image_age_history", []) or []
+    if not isinstance(image_age_history, list) or not all(
+        isinstance(name, str)
+        and name
+        and not re.search(r"[:@]", name.rpartition("/")[2])
+        for name in image_age_history
+    ):
+        sys.exit(
+            "pin-only: image_age_history must list image names, without a tag "
+            f"or digest, got: {image_age_history!r}"
+        )
+
     config = Config(
         allowed_paths=tuple(data.get("allowed_paths", []) or []),
         default_grammars=_grammars(data.get("default_grammars", []) or []),
@@ -1348,6 +1381,7 @@ def load_config(
         arg_sources=tuple(arg_sources),
         repo_root=repo_root,
         image_age=image_age,
+        image_age_history=tuple(image_age_history),
     )
 
     for key, value in (overrides or {}).items():
@@ -1870,7 +1904,7 @@ def main(argv: list[str] | None = None) -> int:
             diff.splitlines(), {path for path in changes if path not in locked}
         )
         problems.extend(unidentified)
-        problems.extend(_image_age_problems(bumps))
+        problems.extend(_image_age_problems(bumps, _ACTIVE.image_age_history))
 
     if problems:
         print("REFUSED: this diff changes more than dependency pins.")

@@ -79,6 +79,13 @@ arg_sources:
 # (`pin_only_image_age`, default true) and the composite action (`image-age`,
 # default "true") turn it on. See "Image age" below.
 image_age: true
+
+# Images whose `created` may be the Unix epoch and whose config history this
+# repository trusts to date them instead. Names only, without a tag or
+# digest; `ubuntu` and `docker.io/library/ubuntu` are one image. Empty by
+# default, and read from the file only. See "Image age" below.
+image_age_history:
+  - docker.io/library/ubuntu
 ```
 
 ## Image age
@@ -103,10 +110,15 @@ base image's last. So history is read only when every layer
 (`rootfs.diff_ids`) has an entry of its own, entries marked `empty_layer`
 aside: then the last entry is at least as new as the newest layer. A config
 changed with no entry and no layer still carries its base's date, which then
-dates its content, and two such builds on one base date alike. So a date from
-history is compared only with another date from history (a bump with one side
-dated each way is refused), it has to be strictly newer, and two builds dated
-alike are refused. Only `created` written as the epoch itself, in UTC, with no
+dates its content whatever age its config is, and two such builds on one base
+date alike. Nothing in the config tells such a build from one that finished
+its own image, so a date from history is used only for an image listed under
+`image_age_history`: listing one is a person vouching that its publisher
+builds every image whole (Docker Hub's `ubuntu` is built from scratch).
+Otherwise the bump is refused. For a listed image, a date from history is
+compared only with another date from history (a bump with one side dated each
+way is refused), it has to be strictly newer, and two builds dated alike are
+refused. Only `created` written as the epoch itself, in UTC, with no
 fraction but zeros, falls back; an offset's minutes above 59, a digit outside
 ASCII and a final newline are no date at all.
 The image is read from the line (`[registry/]name[:tag]@sha256:...`), or, for
@@ -114,8 +126,9 @@ a bare `NAME=tag@sha256:...`, from a `# renovate: ... depName=<image>`
 annotation on the line directly above it.
 
 It fails closed: a registry that cannot be reached, an image with no build date
-(an epoch `created`, and a history that is undated at its end or does not
-account for every layer), or a pin whose image cannot be told
+(an epoch `created`, and an image not listed under `image_age_history` or a
+history that is undated at its end or does not account for every layer), or a
+pin whose image cannot be told
 is refused, which only means the pull request waits for a person. It runs last,
 and only on a diff that is otherwise pin-only, so a refused diff spends no
 registry requests. Registries are asked anonymously, through the bearer

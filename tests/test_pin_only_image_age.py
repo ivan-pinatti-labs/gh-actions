@@ -34,6 +34,7 @@ allowed_paths:
   - versions.env
   - Dockerfile
 image_age: {image_age}
+image_age_history: {history}
 rules:
   - path: versions.env
     grammars: [digest_strip, version]
@@ -99,10 +100,13 @@ def built(monkeypatch):
     return table
 
 
-def _run(monkeypatch, capsys, tmp_path, diff, image_age="true", *flags):
+MYLAR = "docker.io/linuxserver/mylar3"
+
+
+def _run(monkeypatch, capsys, tmp_path, diff, image_age="true", *flags, history="[]"):
     (tmp_path / ".github").mkdir(exist_ok=True)
     (tmp_path / ".github" / "pin-only.yml").write_text(
-        CONFIG.format(image_age=image_age)
+        CONFIG.format(image_age=image_age, history=history)
     )
     monkeypatch.setattr(sys, "stdin", io.StringIO(diff))
     code = pin_only.main(["--repo-root", str(tmp_path), *flags])
@@ -141,7 +145,7 @@ def test_refuses_builds_dated_alike_by_history(tmp_path, monkeypatch, capsys, bu
     built[(image, OLD)] = pin_only.BuildDate(MAY, from_history=True)
     built[(image, NEW)] = pin_only.BuildDate(MAY, from_history=True)
 
-    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF, history=f"[{MYLAR}]")
 
     assert code == 1
     assert f"{image}'s two builds are dated alike, 2026-05-01" in out
@@ -165,18 +169,80 @@ def test_refuses_builds_dated_by_different_fields(
     built[(image, OLD)] = old
     built[(image, NEW)] = new
 
-    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF, history=f"[{MYLAR}]")
 
     assert code == 1
     assert f"one of {image}'s two builds is dated by `created`" in out
 
 
-def test_accepts_a_newer_build_dated_by_history(tmp_path, monkeypatch, capsys, built):
-    image = "docker.io/linuxserver/mylar3"
-    built[(image, OLD)] = pin_only.BuildDate(MAY, from_history=True)
-    built[(image, NEW)] = pin_only.BuildDate(OCTOBER, from_history=True)
+# The image as the pull request names it, and as the configuration might.
+@pytest.mark.parametrize("listed", [MYLAR, "linuxserver/mylar3"])
+def test_accepts_a_newer_build_dated_by_history(
+    tmp_path, monkeypatch, capsys, built, listed
+):
+    built[(MYLAR, OLD)] = pin_only.BuildDate(MAY, from_history=True)
+    built[(MYLAR, NEW)] = pin_only.BuildDate(OCTOBER, from_history=True)
 
-    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF, history=f"[{listed}]")
+
+    assert code == 0, out
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (pin_only.BuildDate(MAY, from_history=True), pin_only.BuildDate(OCTOBER)),
+        (pin_only.BuildDate(MAY), pin_only.BuildDate(OCTOBER, from_history=True)),
+        (
+            pin_only.BuildDate(MAY, from_history=True),
+            pin_only.BuildDate(OCTOBER, from_history=True),
+        ),
+    ],
+    ids=["old dated by history", "new dated by history", "both"],
+)
+@pytest.mark.parametrize(
+    "history", ["[]", "[docker.io/linuxserver/sonarr]", "null"], ids=str
+)
+def test_refuses_a_history_date_for_an_image_not_listed(
+    tmp_path, monkeypatch, capsys, built, old, new, history
+):
+    # A build that changed its config alone carries its base image's date,
+    # so only a person can say an image's history is to be trusted.
+    built[(MYLAR, OLD)] = old
+    built[(MYLAR, NEW)] = new
+
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF, history=history)
+
+    assert code == 1
+    assert f"{MYLAR}'s `created` is the epoch" in out
+    assert "image_age_history does not list it" in out
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        "docker.io/library/ubuntu",
+        "[1]",
+        '[""]',
+        "[docker.io/library/ubuntu:26.04]",
+        "[ubuntu@sha256:abc]",
+    ],
+    ids=["not a list", "not a name", "empty name", "a tag", "a digest"],
+)
+def test_refuses_an_image_age_history_that_is_not_names(
+    tmp_path, monkeypatch, capsys, history
+):
+    with pytest.raises(SystemExit, match="image_age_history must list image names"):
+        _run(monkeypatch, capsys, tmp_path, ENV_DIFF, history=history)
+
+
+def test_image_age_history_allows_a_registry_port(tmp_path, monkeypatch, capsys, built):
+    built[(MYLAR, OLD)] = MAY
+    built[(MYLAR, NEW)] = OCTOBER
+
+    code, out = _run(
+        monkeypatch, capsys, tmp_path, ENV_DIFF, history="[localhost:5000/base]"
+    )
 
     assert code == 0, out
 
