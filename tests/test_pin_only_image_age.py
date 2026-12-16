@@ -235,6 +235,10 @@ def test_refuses_a_history_date_for_an_image_not_listed(
         '["library//ubuntu"]',
         '["Ubuntu"]',
         '["docker.io/library/ubuntu/"]',
+        '["a..b/ubuntu"]',
+        '["a.-b/ubuntu"]',
+        '["a-.b/ubuntu"]',
+        '[".a/ubuntu"]',
     ],
     ids=[
         "not a list",
@@ -251,6 +255,10 @@ def test_refuses_a_history_date_for_an_image_not_listed(
         "an empty component",
         "uppercase",
         "a trailing slash",
+        "an empty registry label",
+        "a registry label starting with a hyphen",
+        "a registry label ending with a hyphen",
+        "a registry starting with a dot",
     ],
 )
 def test_refuses_an_image_age_history_that_is_not_names(
@@ -260,13 +268,16 @@ def test_refuses_an_image_age_history_that_is_not_names(
         _run(monkeypatch, capsys, tmp_path, ENV_DIFF, history=history)
 
 
-def test_image_age_history_allows_a_registry_port(tmp_path, monkeypatch, capsys, built):
+@pytest.mark.parametrize(
+    "name", ["localhost:5000/base", "registry.example:5000/base", "a-b.c/base"]
+)
+def test_image_age_history_allows_a_registry_and_port(
+    tmp_path, monkeypatch, capsys, built, name
+):
     built[(MYLAR, OLD)] = MAY
     built[(MYLAR, NEW)] = OCTOBER
 
-    code, out = _run(
-        monkeypatch, capsys, tmp_path, ENV_DIFF, history="[localhost:5000/base]"
-    )
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF, history=f"[{name}]")
 
     assert code == 0, out
 

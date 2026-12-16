@@ -908,10 +908,12 @@ CREATED = re.compile(
 )
 # An image name for `image_age_history`, without a tag or digest: an optional
 # registry (a port allowed), then path components in Docker's lowercase
-# grammar, `ubuntu`, `linuxserver/mylar3`, `localhost:5000/base`.
+# grammar, `ubuntu`, `linuxserver/mylar3`, `localhost:5000/base`. A registry is
+# dot separated labels, each starting and ending with a letter or digit.
 _PATH_COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+_DOMAIN_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
 IMAGE_NAME = re.compile(
-    rf"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]+)?/)?"
+    rf"^(?:{_DOMAIN_LABEL}(?:\.{_DOMAIN_LABEL})*(?::[0-9]+)?/)?"
     rf"{_PATH_COMPONENT}(?:/{_PATH_COMPONENT})*\Z",
     re.ASCII,
 )
