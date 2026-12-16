@@ -896,10 +896,12 @@ IMAGE_AGE_BUDGET = 120
 # An image config's `created`, to the second. Fractions are dropped, since Go
 # writes nine digits and two builds in one second order as equal, which this
 # allows. An offset's minutes stop at 59, since parsing would carry `+00:60`
-# into the hour rather than refuse it.
+# into the hour rather than refuse it. ASCII digits only, and `\Z` rather than
+# `$`, which would let a final newline through.
 CREATED = re.compile(
     r"^(?P<second>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(?P<fraction>\d+))?"
-    r"(?P<zone>Z|[+-]\d{2}:[0-5]\d)$"
+    r"(?P<zone>Z|[+-]\d{2}:[0-5]\d)\Z",
+    re.ASCII,
 )
 
 
@@ -1135,11 +1137,14 @@ def _config_date(config: dict) -> BuildDate:
     still date their history (Docker Hub's `ubuntu` does). The last entry is
     normally the step that finished this image, after the entries a base image
     brought, where a label or an annotation is inherited outright. History is
-    optional, though, and a tool that changes a config without adding an entry
-    leaves the base's last, so `_image_age_problems` compares a date from
-    history only with another one, and asks it to be strictly newer. Only the
-    epoch falls back; any other `created` that
-    is no real date is refused as before, and so is a last entry with none.
+    optional, though, so it is read only when every layer has an entry of its
+    own: then the last entry is at least as new as the newest layer, and a
+    tool that added a layer without an entry, leaving the base's last, is
+    refused. A config changed with no entry and no layer still carries its
+    base's date, which then dates the content. `_image_age_problems` compares
+    a date from history only with another one, and asks it to be strictly
+    newer. Only the epoch falls back; any other `created` that is no real date
+    is refused as before, and so is a last entry with none.
     """
     created = config.get("created")
     try:
@@ -1148,7 +1153,25 @@ def _config_date(config: dict) -> BuildDate:
         if not _is_epoch(created):
             raise
     history = config.get("history")
-    last = history[-1] if isinstance(history, list) and history else None
+    rootfs = config.get("rootfs")
+    layers = rootfs.get("diff_ids") if isinstance(rootfs, dict) else None
+    if not isinstance(history, list) or not isinstance(layers, list):
+        raise ValueError(
+            f"no real build date in the image (created {created}, and no "
+            "history and layers to date it by)"
+        )
+    entered = sum(
+        1
+        for entry in history
+        if not (isinstance(entry, dict) and entry.get("empty_layer") is True)
+    )
+    if entered != len(layers):
+        raise ValueError(
+            f"no real build date in the image (created {created}, and its "
+            f"history accounts for {entered} of its {len(layers)} layers, so "
+            "its last entry may be a base image's)"
+        )
+    last = history[-1] if history else None
     stamped = last.get("created") if isinstance(last, dict) else None
     try:
         return BuildDate(_build_date(stamped), from_history=True)

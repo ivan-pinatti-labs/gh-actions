@@ -599,6 +599,9 @@ def test_build_date(value, expected):
         "1970-01-01T00:00:00Z",
         "2026-02-31T00:00:00Z",
         "2026-10-01T00:00:00+00:60",
+        "2026-10-23T09:30:34Z\n",
+        # The year in Arabic-Indic digits, which `\d` would take outside ASCII.
+        "٢٠٢٦-10-23T09:30:34Z",
     ],
 )
 def test_build_date_refuses_what_is_not_a_real_date(value):
@@ -611,8 +614,30 @@ BASE = "2026-10-25T10:26:07.097258483Z"
 FINISHED = "2026-11-23T15:48:40.777644806Z"
 
 
-def _history(*dates: object) -> dict:
-    return {"history": [{"created": date} for date in dates]}
+def _history(*dates: object, empty: tuple[int, ...] = (), layers=None) -> dict:
+    """A history dated `dates`, the entries at `empty` adding no layer.
+
+    The layers are as many as the entries that add one, unless `layers` says.
+    """
+    entries = [
+        {"created": date, **({"empty_layer": True} if index in empty else {})}
+        for index, date in enumerate(dates)
+    ]
+    count = len(dates) - len(empty) if layers is None else layers
+    return {
+        "history": entries,
+        "rootfs": {
+            "type": "layers",
+            "diff_ids": [f"sha256:{index}" for index in range(count)],
+        },
+    }
+
+
+def _entries(*entries: object, layers: int) -> dict:
+    return {
+        "history": list(entries),
+        "rootfs": {"diff_ids": [f"sha256:{index}" for index in range(layers)]},
+    }
 
 
 @pytest.mark.parametrize(
@@ -625,18 +650,27 @@ def _history(*dates: object) -> dict:
             ),
         ),
         (
+            # Docker Hub's ubuntu: ARG and LABEL steps add no layer, one ADD
+            # does, and CMD finishes the image.
+            {"created": EPOCH, **_history(BASE, BASE, BASE, FINISHED, empty=(0, 1, 3))},
+            pin_only.BuildDate(
+                datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC), from_history=True
+            ),
+        ),
+        (
             {"created": "1970-01-01T00:00:00.000-00:00", **_history(FINISHED)},
             pin_only.BuildDate(
                 datetime(2026, 11, 23, 15, 48, 40, tzinfo=UTC), from_history=True
             ),
         ),
         (
-            {"created": "2026-10-23T09:30:34Z", **_history(BASE, FINISHED)},
+            {"created": "2026-10-23T09:30:34Z", **_history(BASE, FINISHED, layers=5)},
             pin_only.BuildDate(datetime(2026, 10, 23, 9, 30, 34, tzinfo=UTC)),
         ),
     ],
     ids=[
         "epoch, last entry read",
+        "epoch, steps adding no layer",
         "epoch with a fraction and -00:00",
         "real date, history not read",
     ],
@@ -648,30 +682,82 @@ def test_config_date(config, expected):
 @pytest.mark.parametrize(
     "config",
     [
-        {"created": EPOCH},
-        {"created": EPOCH, "history": None},
-        {"created": EPOCH, "history": []},
-        {"created": EPOCH, "history": ["not an entry"]},
-        {"created": EPOCH, "history": [{}]},
+        {"created": EPOCH, **_entries(layers=0)},
+        {"created": EPOCH, **_entries("not an entry", layers=1)},
+        {"created": EPOCH, **_entries({}, layers=1)},
         # A base image's real date, followed by the derived image's own epoch
         # step: the base's date is not taken for this image's.
         {"created": EPOCH, **_history(BASE, EPOCH)},
         {"created": EPOCH, **_history("yesterday")},
         {"created": EPOCH, **_history("2026-10-01T00:00:00+00:60")},
+        {"created": EPOCH, **_history(FINISHED + "\n")},
     ],
     ids=[
-        "no history",
-        "null history",
         "empty history",
         "not an entry",
         "undated entry",
         "epoch last entry after a dated base",
         "unreadable last entry",
         "last entry with an offset out of range",
+        "last entry with a final newline",
     ],
 )
 def test_config_date_refuses_when_the_last_entry_has_no_real_date(config):
     with pytest.raises(ValueError, match="last history entry's"):
+        pin_only._config_date(config)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"created": EPOCH},
+        {"created": EPOCH, "history": None, "rootfs": {"diff_ids": []}},
+        {"created": EPOCH, "history": [{"created": FINISHED}]},
+        {"created": EPOCH, "history": [{"created": FINISHED}], "rootfs": []},
+        {
+            "created": EPOCH,
+            "history": [{"created": FINISHED}],
+            "rootfs": {"diff_ids": None},
+        },
+    ],
+    ids=[
+        "no history",
+        "null history",
+        "no rootfs",
+        "rootfs not a map",
+        "no layer list",
+    ],
+)
+def test_config_date_refuses_with_no_history_and_layers(config):
+    with pytest.raises(ValueError, match="no history and layers"):
+        pin_only._config_date(config)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        # A layer added with no entry: the last entry is the base image's,
+        # and says nothing about when this one was built.
+        {"created": EPOCH, **_history(BASE, FINISHED, layers=3)},
+        {"created": EPOCH, **_history(BASE, FINISHED, layers=1)},
+        # Only `true` marks a step that added no layer.
+        {
+            "created": EPOCH,
+            **_entries(
+                {"created": BASE},
+                {"created": FINISHED, "empty_layer": "true"},
+                layers=1,
+            ),
+        },
+    ],
+    ids=[
+        "a layer with no entry",
+        "an entry with no layer",
+        "empty_layer not a boolean",
+    ],
+)
+def test_config_date_refuses_a_history_that_does_not_match_the_layers(config):
+    with pytest.raises(ValueError, match=r"accounts for \d+ of its \d+ layers"):
         pin_only._config_date(config)
 
 
@@ -685,6 +771,7 @@ def test_config_date_refuses_when_the_last_entry_has_no_real_date(config):
         {"created": "1970-01-01T01:00:00+01:00", **_history(FINISHED)},
         {"created": "1970-01-01T01:00:00+00:60", **_history(FINISHED)},
         {"created": "1970-01-01T00:00:00.5Z", **_history(FINISHED)},
+        {"created": EPOCH + "\n", **_history(FINISHED)},
     ],
     ids=[
         "no created",
@@ -694,6 +781,7 @@ def test_config_date_refuses_when_the_last_entry_has_no_real_date(config):
         "the epoch, written in another zone",
         "an offset out of range",
         "half a second past the epoch",
+        "the epoch with a final newline",
     ],
 )
 def test_config_date_falls_back_only_from_the_epoch(config):

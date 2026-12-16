@@ -98,19 +98,24 @@ stands in for it: some reproducible builds stamp `created` with the epoch and
 still date their history (Docker Hub's `ubuntu` does). The last entry is
 normally the step that finished the image, after the entries a base image
 brought, where a label or an annotation is inherited outright. History is
-optional, though: a tool that changes a config without adding an entry leaves
-the base image's last, and two such builds on one base date alike. So a date
-from history is compared only with another date from history (a bump with one
-side dated each way is refused), it has to be strictly newer, and two builds
-dated alike are refused. Only `created` written as the epoch itself, in UTC,
-with no fraction but zeros, falls back, and an offset's minutes above 59 are
-no date at all.
+optional, though: a tool that adds a layer without adding an entry leaves the
+base image's last. So history is read only when every layer
+(`rootfs.diff_ids`) has an entry of its own, entries marked `empty_layer`
+aside: then the last entry is at least as new as the newest layer. A config
+changed with no entry and no layer still carries its base's date, which then
+dates its content, and two such builds on one base date alike. So a date from
+history is compared only with another date from history (a bump with one side
+dated each way is refused), it has to be strictly newer, and two builds dated
+alike are refused. Only `created` written as the epoch itself, in UTC, with no
+fraction but zeros, falls back; an offset's minutes above 59, a digit outside
+ASCII and a final newline are no date at all.
 The image is read from the line (`[registry/]name[:tag]@sha256:...`), or, for
 a bare `NAME=tag@sha256:...`, from a `# renovate: ... depName=<image>`
 annotation on the line directly above it.
 
 It fails closed: a registry that cannot be reached, an image with no build date
-(an epoch `created` and an undated last history entry), or a pin whose image cannot be told
+(an epoch `created`, and a history that is undated at its end or does not
+account for every layer), or a pin whose image cannot be told
 is refused, which only means the pull request waits for a person. It runs last,
 and only on a diff that is otherwise pin-only, so a refused diff spends no
 registry requests. Registries are asked anonymously, through the bearer
