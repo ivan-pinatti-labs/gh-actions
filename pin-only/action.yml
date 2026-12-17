@@ -150,8 +150,9 @@ runs:
 
         # The verdict quotes the diff's own lines, so workflow commands are
         # stopped around it, with a token the diff cannot know. Python's,
-        # since this action needs nothing else.
-        token="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+        # since this action needs nothing else, and isolated (`-I`), so a
+        # `secrets.py` in the checkout is never imported.
+        token="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
         echo "::stop-commands::${token}"
         printf '%s\n' "${output}"
         echo "::${token}::"
