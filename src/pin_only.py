@@ -50,7 +50,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 RELEASE = r"v?[0-9][0-9A-Za-z.+_-]*"
@@ -896,6 +896,10 @@ CHALLENGE_PARAM = re.compile(r'(?<!\w)(\w+)="([^"]*)"')
 # cancelling the job before it publishes a verdict.
 REGISTRY_TIMEOUT = 10
 IMAGE_AGE_BUDGET = 120
+# How far past the time of the check a build date may sit. A builder's clock
+# drifts, and one that writes local time as UTC runs up to fourteen hours
+# ahead; a date beyond a day is a broken clock or a forged one.
+IMAGE_AGE_FUTURE = timedelta(days=1)
 # An image config's `created`, to the second. Fractions are dropped, since Go
 # writes nine digits and two builds in one second order as equal, which this
 # allows. An offset's minutes stop at 59, since parsing would carry `+00:60`
@@ -1253,6 +1257,11 @@ def _image_created(image: str, digest: str) -> BuildDate:
         raise ValueError(f"unexpected answer from the registry: {error!r}") from error
 
 
+def _utc_now() -> datetime:
+    """The time of the check, a function of its own so a test can set it."""
+    return datetime.now(UTC)
+
+
 def _image_age_problems(
     bumps: list[ImageBump], history_trusted: tuple[str, ...] = ()
 ) -> list[str]:
@@ -1265,6 +1274,7 @@ def _image_age_problems(
     """
     trusted = {_registry_and_repository(name) for name in history_trusted}
     problems: list[str] = []
+    latest = _utc_now() + IMAGE_AGE_FUTURE
     deadline = time.monotonic() + IMAGE_AGE_BUDGET
     for index, bump in enumerate(bumps):
         if time.monotonic() > deadline:
@@ -1299,6 +1309,15 @@ def _image_age_problems(
                 f"{bump.path}: one of {bump.image}'s two builds is dated by "
                 "`created` and the other by its history (its `created` is the "
                 "epoch), so they cannot be compared"
+            )
+        elif max(now.when, was.when) > latest:
+            # A date in the future would order above every real build, so a
+            # decoy stamped ahead would pass for an update.
+            ahead = max(now.when, was.when).astimezone(UTC)
+            problems.append(
+                f"{bump.path}: one of {bump.image}'s two builds is dated "
+                f"{ahead:%Y-%m-%d %H:%M} UTC, more than a day after this check, "
+                "so its date cannot be trusted"
             )
         elif now.when < was.when:
             problems.append(
