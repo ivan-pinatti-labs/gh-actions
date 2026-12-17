@@ -123,7 +123,10 @@ compared only with another date from history (a bump with one side dated each
 way is refused), it has to be strictly newer, and two builds dated alike are
 refused. Only `created` written as the epoch itself, in UTC, with no
 fraction but zeros, falls back; an offset's minutes above 59, a digit outside
-ASCII and a final newline are no date at all.
+ASCII and a final newline are no date at all. A build dated more than a day
+after the check, by either field, is refused too: a date in the future would
+order above every real build, and a day covers a drifting clock or one that
+writes local time as UTC.
 The image is read from the line (`[registry/]name[:tag]@sha256:...`), or, for
 a bare `NAME=tag@sha256:...`, from a `# renovate: ... depName=<image>`
 annotation on the line directly above it.

@@ -596,6 +596,15 @@ jobs:
             output=$(gh pr diff "$PR_NUMBER" \
               | python3 .gh-actions-library/src/pin_only.py \
                   "${pin_args[@]}") && rc=0 || rc=$?
+            # The whole verdict goes to the log, since the status carries only
+            # its first line and a refusal's reasons follow it. It quotes the
+            # pull request's own lines, so workflow commands are stopped
+            # around it, with a token the diff cannot know. Isolated (`-I`),
+            # so a `secrets.py` in the checkout is never imported.
+            token=$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')
+            echo "::stop-commands::$token"
+            printf '%s\n' "$output"
+            echo "::$token::"
             first_line=$(printf '%s\n' "$output" | head -1)
             if [ "$rc" -eq 0 ]; then
               echo "state=success" >> "$GITHUB_OUTPUT"

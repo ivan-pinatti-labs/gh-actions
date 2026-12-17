@@ -14,7 +14,7 @@ import json
 import sys
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -138,6 +138,71 @@ def test_accepts_a_bump_to_a_build_no_older(tmp_path, monkeypatch, capsys, built
     code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
 
     assert code == 0, out
+
+
+NOW = datetime(2026, 11, 1, 12, tzinfo=UTC)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Set the time of the check to NOW."""
+    monkeypatch.setattr(pin_only, "_utc_now", lambda: NOW)
+
+
+@pytest.mark.parametrize("side", ["new", "old"])
+@pytest.mark.parametrize("history", [False, True], ids=["created", "history"])
+def test_refuses_a_build_dated_more_than_a_day_ahead(
+    tmp_path, monkeypatch, capsys, built, clock, side, history
+):
+    # A date in the future orders above every real build, so a decoy
+    # stamped ahead would pass for an update.
+    ahead = NOW + timedelta(days=1, seconds=1)
+    dates = {"old": MAY, "new": ahead} if side == "new" else {"old": ahead, "new": MAY}
+    built[(MYLAR, OLD)] = pin_only.BuildDate(dates["old"], from_history=history)
+    built[(MYLAR, NEW)] = pin_only.BuildDate(dates["new"], from_history=history)
+
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF, history=f"[{MYLAR}]")
+
+    assert code == 1
+    assert (
+        f"one of {MYLAR}'s two builds is dated 2026-11-02T12:00:01+00:00, "
+        "more than a day after this check"
+    ) in out
+
+
+def test_refuses_a_build_dated_at_the_end_of_the_calendar(
+    tmp_path, monkeypatch, capsys, built, clock
+):
+    # Year 10000 in UTC, so it is reported in its own zone, not converted.
+    last = pin_only._build_date("9999-12-31T23:59:59-01:00")
+    built[(MYLAR, OLD)] = MAY
+    built[(MYLAR, NEW)] = last
+
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
+
+    assert code == 1
+    assert "is dated 9999-12-31T23:59:59-01:00, more than a day after" in out
+
+
+@pytest.mark.parametrize(
+    "new",
+    [NOW, NOW + timedelta(hours=14), NOW + timedelta(days=1)],
+    ids=["now", "fourteen hours ahead", "a day ahead"],
+)
+def test_accepts_a_build_dated_up_to_a_day_ahead(
+    tmp_path, monkeypatch, capsys, built, clock, new
+):
+    built[(MYLAR, OLD)] = MAY
+    built[(MYLAR, NEW)] = new
+
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
+
+    assert code == 0, out
+
+
+def test_utc_now_is_the_time_in_utc():
+    before = datetime.now(UTC)
+    assert before <= pin_only._utc_now() <= datetime.now(UTC)
 
 
 def test_refuses_builds_dated_alike_by_history(tmp_path, monkeypatch, capsys, built):

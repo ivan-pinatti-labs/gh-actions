@@ -148,7 +148,14 @@ runs:
         status=$?
         set -o errexit
 
+        # The verdict quotes the diff's own lines, so workflow commands are
+        # stopped around it, with a token the diff cannot know. Python's,
+        # since this action needs nothing else, and isolated (`-I`), so a
+        # `secrets.py` in the checkout is never imported.
+        token="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
+        echo "::stop-commands::${token}"
         printf '%s\n' "${output}"
+        echo "::${token}::"
         {
           echo "verdict=$([ "${status}" -eq 0 ] && echo pin-only || echo refused)"
           echo "summary=$(printf '%s' "${output}" | head -1 | cut -c1-140)"

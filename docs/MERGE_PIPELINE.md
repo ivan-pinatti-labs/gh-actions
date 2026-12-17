@@ -138,7 +138,9 @@ pin only:
    `requirements.txt` files are graded whole instead: the same packages, no
    change but versions, hashes and the indented `# via` comments, and every
    new hash one PyPI publishes for that release. `coderabbit-gate.yml`
-   publishes the verdict as the `Pin Only` status.
+   publishes the verdict as the `Pin Only` status. The status holds only
+   its first line; the grade job's log holds all of it, with the reasons
+   for a refusal.
 2. **Renovate asks for the merge by label.** Patch and minor bumps, the L2
    image and Makefile image digests, and the weekly lock refresh
    (lockFileMaintenance) carry the `automerge` label
