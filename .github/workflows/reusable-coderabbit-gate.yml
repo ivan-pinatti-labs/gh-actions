@@ -600,7 +600,7 @@ jobs:
             # its first line and a refusal's reasons follow it. It quotes the
             # pull request's own lines, so workflow commands are stopped
             # around it, with a token the diff cannot know.
-            token=$(openssl rand -hex 16)
+            token=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
             echo "::stop-commands::$token"
             printf '%s\n' "$output"
             echo "::$token::"
