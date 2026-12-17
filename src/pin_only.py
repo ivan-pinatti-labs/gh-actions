@@ -50,7 +50,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 RELEASE = r"v?[0-9][0-9A-Za-z.+_-]*"
@@ -1258,8 +1258,12 @@ def _image_created(image: str, digest: str) -> BuildDate:
 
 
 def _utc_now() -> datetime:
-    """The time of the check, a function of its own so a test can set it."""
-    return datetime.now(UTC)
+    """The time of the check, a function of its own so a test can set it.
+
+    `timezone.utc` rather than `datetime.UTC`, which is Python 3.11 on: the
+    composite action runs the runner's own `python3`.
+    """
+    return datetime.now(timezone.utc)  # noqa: UP017
 
 
 def _image_age_problems(
@@ -1313,11 +1317,13 @@ def _image_age_problems(
         elif max(now.when, was.when) > latest:
             # A date in the future would order above every real build, so a
             # decoy stamped ahead would pass for an update.
-            ahead = max(now.when, was.when).astimezone(UTC)
+            # Written in its own zone: one late in year 9999 with a negative
+            # offset would overflow on the way to UTC.
+            ahead = max(now.when, was.when)
             problems.append(
                 f"{bump.path}: one of {bump.image}'s two builds is dated "
-                f"{ahead:%Y-%m-%d %H:%M} UTC, more than a day after this check, "
-                "so its date cannot be trusted"
+                f"{ahead.isoformat()}, more than a day after this check, so its "
+                "date cannot be trusted"
             )
         elif now.when < was.when:
             problems.append(

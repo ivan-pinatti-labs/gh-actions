@@ -165,9 +165,23 @@ def test_refuses_a_build_dated_more_than_a_day_ahead(
 
     assert code == 1
     assert (
-        f"one of {MYLAR}'s two builds is dated 2026-11-02 12:00 UTC, "
+        f"one of {MYLAR}'s two builds is dated 2026-11-02T12:00:01+00:00, "
         "more than a day after this check"
     ) in out
+
+
+def test_refuses_a_build_dated_at_the_end_of_the_calendar(
+    tmp_path, monkeypatch, capsys, built, clock
+):
+    # Year 10000 in UTC, so it is reported in its own zone, not converted.
+    last = pin_only._build_date("9999-12-31T23:59:59-01:00")
+    built[(MYLAR, OLD)] = MAY
+    built[(MYLAR, NEW)] = last
+
+    code, out = _run(monkeypatch, capsys, tmp_path, ENV_DIFF)
+
+    assert code == 1
+    assert "is dated 9999-12-31T23:59:59-01:00, more than a day after" in out
 
 
 @pytest.mark.parametrize(
