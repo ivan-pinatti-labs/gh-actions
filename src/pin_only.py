@@ -505,6 +505,9 @@ class Config:
     # Ask each changed image pin's registry whether the bump moves to an
     # older build; see `_image_age_problems`.
     image_age: bool = False
+    # Images whose `created` may be the epoch and whose history this
+    # repository trusts to date them instead; see `_config_date`.
+    image_age_history: tuple[str, ...] = ()
 
     def rule_for(self, path: str) -> PathRule | None:
         for rule in self.rules:
@@ -895,10 +898,24 @@ REGISTRY_TIMEOUT = 10
 IMAGE_AGE_BUDGET = 120
 # An image config's `created`, to the second. Fractions are dropped, since Go
 # writes nine digits and two builds in one second order as equal, which this
-# allows.
+# allows. An offset's minutes stop at 59, since parsing would carry `+00:60`
+# into the hour rather than refuse it. ASCII digits only, and `\Z` rather than
+# `$`, which would let a final newline through.
 CREATED = re.compile(
-    r"^(?P<second>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?"
-    r"(?P<zone>Z|[+-]\d{2}:\d{2})$"
+    r"^(?P<second>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(?P<fraction>\d+))?"
+    r"(?P<zone>Z|[+-]\d{2}:[0-5]\d)\Z",
+    re.ASCII,
+)
+# An image name for `image_age_history`, without a tag or digest: an optional
+# registry (a port allowed), then path components in Docker's lowercase
+# grammar, `ubuntu`, `linuxserver/mylar3`, `localhost:5000/base`. A registry is
+# dot separated labels, each starting and ending with a letter or digit.
+_PATH_COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+_DOMAIN_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+IMAGE_NAME = re.compile(
+    rf"^(?:{_DOMAIN_LABEL}(?:\.{_DOMAIN_LABEL})*(?::[0-9]+)?/)?"
+    rf"{_PATH_COMPONENT}(?:/{_PATH_COMPONENT})*\Z",
+    re.ASCII,
 )
 
 
@@ -1084,7 +1101,7 @@ def _registry_get(host: str, repository: str, path: str, accept: str) -> bytes:
 
 
 def _build_date(value: object) -> datetime:
-    """An image config's `created`, refused when it is not a real date.
+    """A build date from an image config, refused when it is not a real date.
 
     Reproducible builds stamp the Unix epoch, which says nothing about age.
     """
@@ -1092,13 +1109,119 @@ def _build_date(value: object) -> datetime:
     if not match:
         raise ValueError(f"no build date in the image ({value!r})")
     zone = "+00:00" if match.group("zone") == "Z" else match.group("zone")
-    created = datetime.fromisoformat(match.group("second") + zone)
+    try:
+        created = datetime.fromisoformat(match.group("second") + zone)
+    except ValueError:
+        raise ValueError(f"no build date in the image ({value!r})") from None
     if created.year < 2000:
         raise ValueError(f"no real build date in the image ({value})")
     return created
 
 
-def _image_created(image: str, digest: str) -> datetime:
+@dataclass(frozen=True)
+class BuildDate:
+    """When an image was built, and whether its history said so."""
+
+    when: datetime
+    from_history: bool = False
+
+
+def _is_epoch(value: object) -> bool:
+    """Whether a date is written as the Unix epoch itself, in UTC.
+
+    Read from the text rather than parsed, since a parsed date has dropped
+    its fraction and moved its zone: only `1970-01-01T00:00:00`, with no
+    fraction but zeros, in `Z`, `+00:00` or `-00:00`, is the epoch.
+    """
+    match = CREATED.match(value) if isinstance(value, str) else None
+    if match is None:
+        return False
+    return (
+        match.group("second") == "1970-01-01T00:00:00"
+        and not (match.group("fraction") or "").strip("0")
+        and match.group("zone") in ("Z", "+00:00", "-00:00")
+    )
+
+
+def _config_date(config: dict) -> BuildDate:
+    """An image config's build date.
+
+    `created`, or, when that is the epoch, the date of the config's last
+    history entry. Some reproducible builds stamp `created` with the epoch and
+    still date their history (Docker Hub's `ubuntu` does). The last entry is
+    normally the step that finished this image, after the entries a base image
+    brought, where a label or an annotation is inherited outright. History is
+    optional, though, so it is read only when every entry is a map, every
+    layer has an entry of its own, and no dated entry is newer than the last:
+    a tool that added a layer without an entry, leaving the base's last, is
+    refused, and so is a history out of order or an earlier entry dated with
+    neither a real date, the epoch nor nothing. A config changed with no entry
+    and no layer still carries its base's date, which then dates the content,
+    whatever age its config is; so
+    `_image_age_problems` uses a date from history only for an image listed
+    under `image_age_history`, compares it only with another one, and asks it
+    to be strictly newer. Only the epoch falls back; any other `created` that
+    is no real date is refused as before, and so is a last entry with none.
+    """
+    created = config.get("created")
+    try:
+        return BuildDate(_build_date(created))
+    except ValueError:
+        if not _is_epoch(created):
+            raise
+    history = config.get("history")
+    rootfs = config.get("rootfs")
+    layers = rootfs.get("diff_ids") if isinstance(rootfs, dict) else None
+    if not isinstance(history, list) or not isinstance(layers, list):
+        raise ValueError(
+            f"no real build date in the image (created {created}, and no "
+            "history and layers to date it by)"
+        )
+    if not all(
+        isinstance(entry, dict) and isinstance(entry.get("empty_layer", False), bool)
+        for entry in history
+    ):
+        raise ValueError(
+            f"no real build date in the image (created {created}, and a "
+            "history entry that is not a map with a boolean empty_layer)"
+        )
+    entered = sum(1 for entry in history if not entry.get("empty_layer", False))
+    if entered != len(layers):
+        raise ValueError(
+            f"no real build date in the image (created {created}, and its "
+            f"history accounts for {entered} of its {len(layers)} layers, so "
+            "its last entry may be a base image's)"
+        )
+    stamped = history[-1].get("created") if history else None
+    try:
+        last = _build_date(stamped)
+    except ValueError:
+        raise ValueError(
+            f"no real build date in the image (created {created}, and its "
+            f"last history entry's {stamped!r})"
+        ) from None
+    for entry in history[:-1]:
+        stamp = entry.get("created")
+        if stamp is None or _is_epoch(stamp):
+            # An undated or epoch step says nothing about order.
+            continue
+        try:
+            earlier = _build_date(stamp)
+        except ValueError:
+            raise ValueError(
+                f"no real build date in the image (created {created}, and an "
+                f"earlier history entry's {stamp!r})"
+            ) from None
+        if earlier > last:
+            raise ValueError(
+                f"no real build date in the image (created {created}, and its "
+                f"history is out of order: an entry from {earlier:%Y-%m-%d} "
+                f"comes before its last, from {last:%Y-%m-%d})"
+            )
+    return BuildDate(last, from_history=True)
+
+
+def _image_created(image: str, digest: str) -> BuildDate:
     """When the linux/amd64 image behind one digest was built."""
     host, repository = _registry_and_repository(image)
     try:
@@ -1125,13 +1248,22 @@ def _image_created(image: str, digest: str) -> datetime:
                 host, repository, f"blobs/{manifest['config']['digest']}", "*/*"
             )
         )
-        return _build_date(config.get("created"))
+        return _config_date(config)
     except (KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"unexpected answer from the registry: {error!r}") from error
 
 
-def _image_age_problems(bumps: list[ImageBump]) -> list[str]:
-    """Refuse a bump whose new image was built before the one it replaces."""
+def _image_age_problems(
+    bumps: list[ImageBump], history_trusted: tuple[str, ...] = ()
+) -> list[str]:
+    """Refuse a bump whose new image was built before the one it replaces.
+
+    A build dated by its history is compared only for an image listed in
+    `history_trusted` (`image_age_history`): a build that changed its config
+    alone, adding no layer and no entry, carries its base image's date, and
+    only a person can vouch that an image's publisher does not.
+    """
+    trusted = {_registry_and_repository(name) for name in history_trusted}
     problems: list[str] = []
     deadline = time.monotonic() + IMAGE_AGE_BUDGET
     for index, bump in enumerate(bumps):
@@ -1151,11 +1283,37 @@ def _image_age_problems(bumps: list[ImageBump]) -> list[str]:
                 f"with its registry ({error}), so the bump is not graded as a pin"
             )
             continue
-        if now < was:
+        if (now.from_history or was.from_history) and (
+            _registry_and_repository(bump.image) not in trusted
+        ):
+            problems.append(
+                f"{bump.path}: {bump.image}'s `created` is the epoch, so only "
+                "its history could date it, and image_age_history does not "
+                "list it"
+            )
+        elif now.from_history != was.from_history:
+            # A history date may be a base image's, so it cannot be set
+            # against a real `created`: either way round, a downgrade could
+            # pass for an update.
+            problems.append(
+                f"{bump.path}: one of {bump.image}'s two builds is dated by "
+                "`created` and the other by its history (its `created` is the "
+                "epoch), so they cannot be compared"
+            )
+        elif now.when < was.when:
             problems.append(
                 f"{bump.path}: moves {bump.image} to a build from "
-                f"{now:%Y-%m-%d}, older than the current one from {was:%Y-%m-%d}. "
+                f"{now.when:%Y-%m-%d}, older than the current one from "
+                f"{was.when:%Y-%m-%d}. "
                 "A newer tag on an older image is a decoy, not an update"
+            )
+        elif now.when == was.when and now.from_history:
+            # Two builds dated alike by history may both be dated by their
+            # base image's last step, so their order is unknown.
+            problems.append(
+                f"{bump.path}: {bump.image}'s two builds are dated alike, "
+                f"{now.when:%Y-%m-%d}, by their history (`created` is the "
+                "epoch), so which is newer cannot be told"
             )
     return problems
 
@@ -1239,6 +1397,17 @@ def load_config(
     if not isinstance(image_age, bool):
         sys.exit(f"pin-only: image_age must be true or false, got: {image_age!r}")
 
+    image_age_history = data.get("image_age_history")
+    if image_age_history is None:
+        image_age_history = []
+    if not isinstance(image_age_history, list) or not all(
+        isinstance(name, str) and IMAGE_NAME.match(name) for name in image_age_history
+    ):
+        sys.exit(
+            "pin-only: image_age_history must list image names, without a tag "
+            f"or digest, got: {image_age_history!r}"
+        )
+
     config = Config(
         allowed_paths=tuple(data.get("allowed_paths", []) or []),
         default_grammars=_grammars(data.get("default_grammars", []) or []),
@@ -1246,6 +1415,7 @@ def load_config(
         arg_sources=tuple(arg_sources),
         repo_root=repo_root,
         image_age=image_age,
+        image_age_history=tuple(image_age_history),
     )
 
     for key, value in (overrides or {}).items():
@@ -1768,7 +1938,7 @@ def main(argv: list[str] | None = None) -> int:
             diff.splitlines(), {path for path in changes if path not in locked}
         )
         problems.extend(unidentified)
-        problems.extend(_image_age_problems(bumps))
+        problems.extend(_image_age_problems(bumps, _ACTIVE.image_age_history))
 
     if problems:
         print("REFUSED: this diff changes more than dependency pins.")
